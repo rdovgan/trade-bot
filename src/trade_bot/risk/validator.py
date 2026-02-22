@@ -238,7 +238,7 @@ class RiskValidator:
             raise RiskViolation("Expected risk must be positive")
         
         rr_ratio = action.expected_return / action.expected_risk
-        if rr_ratio < self.config["min_rr_ratio"]:
+        if round(rr_ratio, 4) < self.config["min_rr_ratio"]:
             raise RiskViolation(f"R:R ratio {rr_ratio:.2f} below minimum {self.config['min_rr_ratio']}")
     
     def _validate_stop_loss(self, action: TradingAction):
