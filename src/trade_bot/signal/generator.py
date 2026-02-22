@@ -64,36 +64,36 @@ class MeanReversionSignal(SignalGenerator):
             if current_price <= lower_band.iloc[-1]:
                 # Price is below lower band - potential buy signal
                 stop_distance = current_std * self.threshold
-                expected_return = current_sma - current_price
+                # Target the opposite (upper) band for 2:1 R:R
+                expected_return = 2.0 * stop_distance
                 expected_risk = stop_distance
-                
-                if expected_return > 0 and expected_risk > 0:
-                    return TradingAction(
-                        action=Action.BUY,
-                        size=1.0,  # Will be calculated by risk manager
-                        stop_loss=current_price - stop_distance,
-                        take_profit=current_sma,
-                        expected_return=expected_return,
-                        expected_risk=expected_risk,
-                        confidence=min(abs(current_price - lower_band.iloc[-1]) / (current_std * self.threshold), 1.0)
-                    )
-            
+
+                return TradingAction(
+                    action=Action.BUY,
+                    size=1.0,  # Will be calculated by risk manager
+                    stop_loss=current_price - stop_distance,
+                    take_profit=current_price + expected_return,
+                    expected_return=expected_return,
+                    expected_risk=expected_risk,
+                    confidence=min(abs(current_price - lower_band.iloc[-1]) / (current_std * self.threshold), 1.0)
+                )
+
             elif current_price >= upper_band.iloc[-1]:
                 # Price is above upper band - potential sell signal
                 stop_distance = current_std * self.threshold
-                expected_return = current_price - current_sma
+                # Target the opposite (lower) band for 2:1 R:R
+                expected_return = 2.0 * stop_distance
                 expected_risk = stop_distance
-                
-                if expected_return > 0 and expected_risk > 0:
-                    return TradingAction(
-                        action=Action.SELL,
-                        size=1.0,  # Will be calculated by risk manager
-                        stop_loss=current_price + stop_distance,
-                        take_profit=current_sma,
-                        expected_return=expected_return,
-                        expected_risk=expected_risk,
-                        confidence=min(abs(current_price - upper_band.iloc[-1]) / (current_std * self.threshold), 1.0)
-                    )
+
+                return TradingAction(
+                    action=Action.SELL,
+                    size=1.0,  # Will be calculated by risk manager
+                    stop_loss=current_price + stop_distance,
+                    take_profit=current_price - expected_return,
+                    expected_return=expected_return,
+                    expected_risk=expected_risk,
+                    confidence=min(abs(current_price - upper_band.iloc[-1]) / (current_std * self.threshold), 1.0)
+                )
             
             return None
             
