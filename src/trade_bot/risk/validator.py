@@ -71,6 +71,10 @@ class RiskValidator:
 
             # Max concurrent positions (scanner)
             "max_positions": 5,
+
+            # Minimum signal confidence required to open a trade.
+            # Below this threshold the expected value is negative after fees.
+            "min_trade_confidence": 0.4,
         }
     
     def validate_trading_action(
@@ -243,12 +247,37 @@ class RiskValidator:
     
     def _validate_stop_loss(self, action: TradingAction):
         """Validate stop loss requirements."""
-        
+
         if action.action not in [Action.BUY, Action.SELL]:
             return
-        
+
         if self.config["mandatory_stop_loss"] and action.stop_loss is None:
             raise RiskViolation("Stop loss is mandatory for all positions")
+
+        # Validate stop-loss is on the correct side of the entry price.
+        # A BUY stop must be BELOW current price; a SELL stop must be ABOVE.
+        # An inverted stop-loss would immediately trigger on fill and close the
+        # position at a loss, or could allow unlimited losses if not triggered.
+        if action.stop_loss is not None and action.entry_price is not None:
+            entry = action.entry_price
+            stop = action.stop_loss
+            if action.action == Action.BUY and stop >= entry:
+                raise RiskViolation(
+                    f"Invalid stop-loss for BUY: stop {stop} must be below entry {entry}"
+                )
+            if action.action == Action.SELL and stop <= entry:
+                raise RiskViolation(
+                    f"Invalid stop-loss for SELL: stop {stop} must be above entry {entry}"
+                )
+
+        # Minimum confidence guard: reject low-confidence entries outright.
+        # Accepting trades at confidence < 0.4 means the signal generators have
+        # near-zero conviction; the spread and fees alone likely make them negative EV.
+        min_confidence = self.config.get("min_trade_confidence", 0.4)
+        if action.confidence < min_confidence:
+            raise RiskViolation(
+                f"Trade confidence {action.confidence:.2f} below minimum {min_confidence:.2f}"
+            )
     
     def _validate_exposure_limits(
         self,
@@ -327,22 +356,35 @@ class RiskValidator:
         risk_state: RiskState,
     ):
         """Validate drawdown controls."""
-        
+
         dd = account_state.current_drawdown
-        
+
         # System lock
         if dd >= self.config["drawdown_lock_threshold"]:
             raise RiskViolation(f"System lock: drawdown {dd:.2%} exceeds lock threshold")
-        
+
         # Trading pause
         if dd >= self.config["drawdown_pause_threshold"]:
             raise RiskViolation(f"Trading pause: drawdown {dd:.2%} exceeds pause threshold")
-        
-        # Position size reduction
+
+        # Position size reduction: enforce the 50% reduction HERE in the validator.
+        # Previously this only logged a warning without rejecting oversized orders,
+        # meaning the drawdown reduction was silently bypassed every time.
         if dd >= self.config["drawdown_reduction_threshold"]:
-            # Allow trading but at reduced size — halve the normal risk budget
-            max_risk_pct = self.config["max_risk_per_trade"] * 0.5  # 50% reduction
-            logger.warning(f"Drawdown {dd:.2%} — reducing max risk per trade to {max_risk_pct:.2%}")
+            reduced_max_risk = self.config["max_risk_per_trade"] * 0.5
+            logger.warning(
+                f"Drawdown {dd:.2%} active — enforcing reduced max risk per trade: "
+                f"{reduced_max_risk:.2%} (was {self.config['max_risk_per_trade']:.2%})"
+            )
+            # Re-validate position size against the reduced budget.
+            # risk_state.max_risk_per_trade should already reflect the reduction
+            # (set by update_risk_state), but we enforce the ceiling here as a
+            # second safety layer in case the caller forgot to update risk_state.
+            if action.expected_risk > reduced_max_risk:
+                raise RiskViolation(
+                    f"Position risk {action.expected_risk:.2%} exceeds drawdown-reduced "
+                    f"maximum {reduced_max_risk:.2%}"
+                )
     
     def calculate_position_size(
         self,
@@ -383,19 +425,18 @@ class RiskValidator:
         if notional_value > max_notional:
             base_size = max_notional / market_state.current_price
 
-        # Adjust for confidence - NON-LINEAR scaling
-        # Low confidence (< 0.5) = very small position (min 10%)
-        # Medium confidence (0.5-0.7) = modest position (50-100%)
-        # High confidence (0.7-0.9) = full position (100-150%)
-        # Very high confidence (> 0.9) = up to 200% of base size
+        # Confidence-based scaling: NEVER exceeds 1.0x (full base size).
+        # Scaling up beyond 1.0 would silently violate the max_risk_per_trade limit,
+        # undermining the hard-coded risk rules. Low confidence reduces size only.
+        # Low confidence (< 0.5) = small position (10–50%)
+        # Medium confidence (0.5–0.75) = modest position (50–100%)
+        # High confidence (>= 0.75) = full base position (100%)
         if confidence < 0.5:
             confidence_multiplier = 0.1 + (confidence * 0.8)  # 0.1 to 0.5
-        elif confidence < 0.7:
-            confidence_multiplier = 0.5 + ((confidence - 0.5) * 2.5)  # 0.5 to 1.0
-        elif confidence < 0.9:
-            confidence_multiplier = 1.0 + ((confidence - 0.7) * 2.5)  # 1.0 to 1.5
+        elif confidence < 0.75:
+            confidence_multiplier = 0.5 + ((confidence - 0.5) * 2.0)  # 0.5 to 1.0
         else:
-            confidence_multiplier = 1.5 + ((confidence - 0.9) * 5.0)  # 1.5 to 2.0
+            confidence_multiplier = 1.0  # Cap at 1.0 — never increase beyond base risk
 
         adjusted_size = base_size * confidence_multiplier
 

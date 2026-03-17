@@ -136,13 +136,20 @@ class TrendFollowingSignal(SignalGenerator):
             prev_fast = fast_ma.iloc[-2]
             prev_slow = slow_ma.iloc[-2]
 
-            # Generate signals based on moving average crossover
-            if current_fast > current_slow and (prev_fast <= prev_slow or current_price > current_fast):
-                # Uptrend - potential buy signal
+            # Strict crossover detection: only signal on the bar where the cross
+            # actually occurs (prev_fast <= prev_slow AND current_fast > current_slow).
+            # The previous code also fired when current_price > current_fast, which
+            # generated a continuous stream of BUY signals on every bar while price
+            # stayed above the fast MA — causing excessive over-trading.
+            bullish_crossover = prev_fast <= prev_slow and current_fast > current_slow
+            bearish_crossover = prev_fast >= prev_slow and current_fast < current_slow
+
+            if bullish_crossover:
+                # Fresh upward crossover - potential buy signal
                 stop_distance = atr * 2.0
                 expected_return = atr * 3.0  # 3:1 R:R ratio
                 expected_risk = stop_distance
-                
+
                 return TradingAction(
                     action=Action.BUY,
                     size=1.0,  # Will be calculated by risk manager
@@ -152,13 +159,13 @@ class TrendFollowingSignal(SignalGenerator):
                     expected_risk=expected_risk,
                     confidence=min((current_fast - current_slow) / (current_slow * 0.02), 1.0)
                 )
-            
-            elif current_fast < current_slow and (prev_fast >= prev_slow or current_price < current_fast):
-                # Downtrend - potential sell signal
+
+            elif bearish_crossover:
+                # Fresh downward crossover - potential sell signal
                 stop_distance = atr * 2.0
                 expected_return = atr * 3.0  # 3:1 R:R ratio
                 expected_risk = stop_distance
-                
+
                 return TradingAction(
                     action=Action.SELL,
                     size=1.0,  # Will be calculated by risk manager
